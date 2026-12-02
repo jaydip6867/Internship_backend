@@ -527,11 +527,14 @@ router.post('/public', async (req, res) => {
 // @access  Private
 router.get('/', protect, async (req, res) => {
   try {
-    const { search, status, domain } = req.query;
+    const { search, status, domain, excludeConverted } = req.query;
     let query = {};
 
     if (status && status !== 'All') {
       query.status = status;
+    } else if (excludeConverted === 'true') {
+      query.isConvertedToInquiry = { $ne: true };
+      query.status = { $ne: 'Converted to Inquiry' };
     }
 
     if (domain && domain !== 'All') {
@@ -550,14 +553,22 @@ router.get('/', protect, async (req, res) => {
       ];
     }
 
-    const leads = await Lead.find(query)
-      .populate('inquiryId')
-      .sort({ createdAt: -1 });
+    const [leads, totalAll, pendingCount, convertedCount] = await Promise.all([
+      Lead.find(query).populate('inquiryId').sort({ createdAt: -1 }),
+      Lead.countDocuments(),
+      Lead.countDocuments({ isConvertedToInquiry: { $ne: true }, status: { $ne: 'Converted to Inquiry' } }),
+      Lead.countDocuments({ $or: [{ isConvertedToInquiry: true }, { status: 'Converted to Inquiry' }] }),
+    ]);
 
     return res.json({
       success: true,
       count: leads.length,
       leads,
+      stats: {
+        totalAll,
+        pendingCount,
+        convertedCount,
+      },
     });
   } catch (error) {
     console.error('Fetch leads error:', error);
@@ -570,7 +581,7 @@ router.get('/', protect, async (req, res) => {
 });
 
 // @route   POST /api/leads/:id/convert-to-inquiry
-// @desc    Convert/Set Lead into Official Inquiry
+// @desc    Convert/Set Lead into Official Inquiry with initial Follow-up record
 // @access  Private
 router.post('/:id/convert-to-inquiry', protect, async (req, res) => {
   try {
@@ -581,6 +592,10 @@ router.post('/:id/convert-to-inquiry', protect, async (req, res) => {
       interestedDomain,
       notes,
       status,
+      followupStatus,
+      nextFollowupDate,
+      followupDate,
+      followupRemarks,
     } = req.body;
 
     const lead = await Lead.findById(req.params.id);
@@ -606,13 +621,34 @@ router.post('/:id/convert-to-inquiry', protect, async (req, res) => {
     const finalDomain = (interestedDomain || lead.interestedDomain || 'Full Stack Web Development (MERN)').trim();
     const finalDegree = (degree || lead.degree || 'B.Tech / BE (Computer / IT)').trim();
     const finalSemester = (semester || lead.semester || '6th Semester').trim();
-    const finalStatus = (status || 'New').trim();
+    const finalStatus = (followupStatus === 'Not Interested' ? 'Not Interested' : (status || 'Follow-up')).trim();
 
     const typeInfo = lead.internshipType ? `Preference: ${lead.internshipType}` : '';
     const locationInfo = lead.city ? `City: ${lead.city}` : '';
     const batchInfo = lead.preferredBatch ? `Batch: ${lead.preferredBatch}` : '';
     const durationInfo = lead.duration ? `Duration: ${lead.duration}` : '';
     const combinedRefDetails = [typeInfo, locationInfo, batchInfo, durationInfo].filter(Boolean).join(' | ') || 'Google Form Online Lead';
+
+    // Always create an initial follow-up entry so it displays in Inquiries & Follow-ups
+    const initialFollowupRemarks = (
+      followupRemarks ||
+      notes ||
+      lead.notes ||
+      `Initial inquiry created from ${lead.source || 'Google Form'} lead`
+    ).trim();
+
+    const initialFollowupStatus = (
+      followupStatus ||
+      (finalStatus === 'Not Interested' ? 'Not Interested' : 'Interested')
+    ).trim();
+
+    const initialFollowup = {
+      date: followupDate ? new Date(followupDate) : new Date(),
+      status: initialFollowupStatus,
+      remarks: initialFollowupRemarks,
+      nextFollowupDate: nextFollowupDate ? new Date(nextFollowupDate) : null,
+      recordedBy: counselor,
+    };
 
     const newInquiry = new Inquiry({
       studentName: lead.studentName,
@@ -629,6 +665,7 @@ router.post('/:id/convert-to-inquiry', protect, async (req, res) => {
       takenBy: counselor,
       status: finalStatus,
       inquiryDate: new Date(),
+      followups: [initialFollowup],
       isConverted: false,
     });
 
