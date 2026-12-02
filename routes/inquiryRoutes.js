@@ -310,12 +310,15 @@ router.get('/stats', protect, async (req, res) => {
 // @access  Private
 router.get('/', protect, async (req, res) => {
   try {
-    const { search, status, domain, fromDate, toDate } = req.query;
+    const { search, status, domain, fromDate, toDate, excludeClosed } = req.query;
     let query = {};
 
-    // Filter by specific status if selected, otherwise return all inquiries
+    // Filter by specific status if selected, otherwise optionally exclude Not Interested & Converted to Admission
     if (status && status !== 'All') {
       query.status = status;
+    } else if (excludeClosed === 'true') {
+      query.isConverted = { $ne: true };
+      query.status = { $nin: ['Not Interested', 'Converted to Admission'] };
     }
 
     if (search) {
